@@ -19,7 +19,7 @@ import struct
 import time
 from typing import NamedTuple
 
-__version__ = "1.3.2"
+__version__ = "1.3.3"
 
 log = logging.getLogger("ess")
 
@@ -188,6 +188,9 @@ _GROUP_ROWS = {
     "set2":   (4, 0x3040, 16, 1, 300),
     "set3":   (4, 0x30B0, 16, 1, 300),
     "set4":   (4, 0x3148, 8, 1, 300),
+    "set5":   (4, 0x30A4, 2, 1, 300),   # single settings: a model without one of them keeps the rest
+    "set6":   (4, 0x30C4, 2, 1, 300),
+    "set7":   (4, 0x3100, 2, 1, 300),
 }
 GROUPS = {name: Group(*row) for name, row in _GROUP_ROWS.items()}
 W, V, A, HZ, PCT, KWH, C = "W", "V", "A", "Hz", "%", "kWh", "°C"
@@ -257,7 +260,7 @@ _SENSOR_ROWS = [
     ("meter_current_l1", "Лічильник: струм L1", 0xA106, 1, A, "current", "measurement", 1, "diagnostic"),
     ("meter_current_l2", "Лічильник: струм L2", 0xA108, 1, A, "current", "measurement", 1, "diagnostic"),
     ("meter_current_l3", "Лічильник: струм L3", 0xA10A, 1, A, "current", "measurement", 1, "diagnostic"),
-    ("meter_power", "Лічильник: потужність", 0xA124, 1000, W, "power", "measurement", 1, "diagnostic"),
+    ("meter_power", "Лічильник: потужність", 0xA124, -1000, W, "power", "measurement", 1, "diagnostic"),
     ("grid_line_voltage_ab", "Лінійна напруга L1-L2", 0x1006, 1, V, "voltage", "measurement", 0, "diagnostic"),
     ("grid_line_voltage_bc", "Лінійна напруга L2-L3", 0x1008, 1, V, "voltage", "measurement", 0, "diagnostic"),
     ("grid_line_voltage_ca", "Лінійна напруга L3-L1", 0x100A, 1, V, "voltage", "measurement", 0, "diagnostic"),
@@ -279,12 +282,21 @@ _SENSOR_ROWS = [
     ("batt2_backup_soc", "Налаштування: Batt2 резервний SoC", 0x314C, 1, PCT, None, None, 0, "diagnostic"),
     ("batt2_max_charge", "Налаштування: Batt2 макс. струм заряду", 0x30B2, 1, A, "current", None, 0, "diagnostic"),
     ("batt2_max_discharge", "Налаштування: Batt2 макс. струм розряду", 0x30B4, 1, A, "current", None, 0, "diagnostic"),
+    ("anti_backflow_code", None, 0x3002, 1, None, None, None, 0, None),    # internal, converted to text
+    ("feed_in_limit", "Налаштування: ліміт віддачі", 0x3004, 1000, W, "power", None, 1, "diagnostic"),
+    ("hard_limit", "Налаштування: Hard Limit віддачі", 0x3100, 1000, W, "power", None, 1, "diagnostic"),
+    ("grid_cert_code", None, 0x30C4, 1, None, None, None, 0, None),        # internal, converted to text
+    ("connect_voltage_low", "Налаштування: мін. напруга підключення", 0x30A4, 1, PCT, None, None, 1, "diagnostic"),
 ]
 SENSORS = [Sensor(*row) for row in _SENSOR_ROWS]
 NOISE = {"power": 5.0, "voltage": 5.0, "current": 0.05}      # PV noise threshold by device class
 NON_NEGATIVE = {"solar_power", "pv1_power", "pv2_power", "pv1_voltage", "pv1_current", "pv2_voltage", "pv2_current"}
 WORK_MODES = {0: "Самоспоживання", 1: "За розкладом", 2: "Динамічний тариф", 3: "Backup", 4: "Дистанційний",
               5: "Пріоритет заряду від PV", 6: "Пріоритет віддачі в мережу", 7: "Регулювання напруги", 8: "Пікове згладжування"}
+SETTING_TEXTS = {            # setting -> {register code: text}; the code comes from the sensor "<setting>_code"
+    "anti_backflow": {0: "Вимкнено", 1: "Весь час"},
+    "grid_cert": {2: "EN50549", 20: "N/A"},
+}
 
 
 @functools.cache
@@ -330,6 +342,9 @@ class State:
         v = self.vals
         code = v.get("work_mode_code")
         v["work_mode"] = WORK_MODES.get(int(code)) if code is not None else None
+        for key, texts in SETTING_TEXTS.items():
+            code = v.get(f"{key}_code")
+            v[key] = None if code is None else texts.get(int(code), f"код {int(code)}")
         hi, lo = v.get("battery_cell_voltage_max"), v.get("battery_cell_voltage_min")
         v["cell_voltage_spread_mv"] = round((hi - lo) * 1000, 1) if hi is not None and lo is not None else None
         cap, soc, floor, load = (v.get(k) for k in ("battery_capacity", "battery_soc", "batt1_min_soc", "load_power"))
@@ -470,6 +485,8 @@ EXTRA = (
     ("alarms_text", "Аварії та повідомлення", "mdi:alert-circle-outline", {}),
     ("alarm_count", "Кількість аварій", "mdi:alert", dict(DIAG, state_class="measurement")),
     ("meter_status", "Лічильник електроенергії (зв'язок)", "mdi:meter-electric", DIAG),
+    ("anti_backflow", "Налаштування: заборона віддачі", "mdi:transmission-tower-off", DIAG),
+    ("grid_cert", "Налаштування: Grid Cert", "mdi:certificate-outline", DIAG),
     ("clock_offset_min", "Відхилення часу інвертора", "mdi:clock-alert-outline",
      dict(DIAG, unit_of_measurement="min", state_class="measurement")),
     ("cell_voltage_spread_mv", "Розкид напруги комірок", "mdi:battery-heart-variant",
